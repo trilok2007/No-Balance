@@ -1,68 +1,52 @@
-# No Balance — Firebase Hosting & Google Cloud Deployment Guide
+# No Balance — Deployment Guide (Vercel & Firebase Hosting)
 
-This guide explains how to deploy **No Balance** on the free **Firebase Spark plan** with Google Sign-In, Google Drive API (`drive.file`), Google Sheets API (`spreadsheets`), and Android/iOS PWA support.
+## Option A: Deploy to Vercel (Recommended if using Vercel)
+
+`vercel.json` is pre-configured with Vite SPA rewrites, `Cross-Origin-Opener-Policy: same-origin-allow-popups` (for Google Sign-In popups), and strict no-cache headers for the PWA service worker & manifest.
+
+### 1. Deploy the Repository on Vercel
+1. Push your project to GitHub (or deploy via `npx vercel --prod`).
+2. In Vercel, import the repository:
+   - **Framework Preset**: Vite
+   - **Build Command**: `npm run build`
+   - **Output Directory**: `dist`
+3. *(Optional)* If you want to use a different Firebase project than `firebase-applet-config.json`, add `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` in **Vercel → Settings → Environment Variables**.
+
+### 2. Authorize Your Vercel Domain for Google Sign-In (Required!)
+Once Vercel gives you a live URL (e.g., `your-app.vercel.app` or your custom domain):
+
+1. Open **Firebase Console** → select your project (`gen-lang-client-0534696247` or your own project).
+2. Go to **Authentication → Settings → Authorized domains → Add domain**.
+3. Add your exact Vercel domain (e.g., `no-balance.vercel.app`, and any custom domain).
+4. In **Google Cloud Console → APIs & Services → Credentials**, open your Web OAuth 2.0 Client ID and add your Vercel origin under **Authorized JavaScript origins**:
+   - `https://your-app.vercel.app`
+   - *(Keep `https://<project-id>.firebaseapp.com/__/auth/handler` under Authorized redirect URIs.)*
+
+### 3. Enable APIs & Publish OAuth Consent Screen
+1. In **Google Cloud Console → APIs & Services → Library**, verify both **Google Drive API** and **Google Sheets API** are enabled.
+2. Under **Google Auth Platform → Audience** (OAuth consent screen):
+   - Add your email (and any testers) under **Test users**, OR click **Publish App** if you want any Google user to sign in publicly.
 
 ---
 
-## 1. Connect Firebase Project
+## Option B: Deploy to Firebase Hosting (Free Spark Plan)
 
-1. Install the Firebase CLI if needed:
+1. Install Firebase CLI and sign in:
    ```bash
    npm install -g firebase-tools
-   ```
-2. Sign in to your Google account:
-   ```bash
    firebase login
-   ```
-3. Initialize or link your existing Firebase project (`gen-lang-client-0534696247` or your own Spark-plan project):
-   ```bash
    firebase use --add
    ```
-   Select your project ID and give it an alias (for example `default`). The included `firebase.json` is already configured for SPA routing and PWA service worker headers.
+2. Build and deploy:
+   ```bash
+   npm install
+   npm run build
+   firebase deploy --only hosting
+   ```
 
-## 2. Enable Google Drive API & Google Sheets API
+---
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and select the same project linked to Firebase.
-2. Go to **APIs & Services → Library**.
-3. Search for and enable **Google Drive API**.
-4. Search for and enable **Google Sheets API**.
+## Installing No Balance as a Mobile App (PWA)
 
-## 3. Configure Google OAuth Consent Screen & Credentials
-
-1. In Google Cloud Console, go to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding / Audience**).
-2. Set App Name to **No Balance**, add your support email, and add the scopes:
-   - `https://www.googleapis.com/auth/drive.file`
-   - `https://www.googleapis.com/auth/spreadsheets`
-3. While in **Testing** mode, add your Google account(s) under **Test users** (or publish to Production when ready for public users).
-
-## 4. Configure Authorized Domains & Origins
-
-1. In **Firebase Console → Authentication → Settings → Authorized domains**, ensure your Firebase Hosting domains are listed:
-   - `<your-project-id>.web.app`
-   - `<your-project-id>.firebaseapp.com`
-2. In **Google Cloud Console → APIs & Services → Credentials**, open your Web OAuth 2.0 Client ID and verify:
-   - **Authorized JavaScript origins**:
-     - `https://<your-project-id>.web.app`
-     - `https://<your-project-id>.firebaseapp.com`
-     - `http://localhost:3000` (for local development)
-   - **Authorized redirect URIs**:
-     - `https://<your-project-id>.firebaseapp.com/__/auth/handler`
-     - `https://<your-project-id>.web.app/__/auth/handler`
-
-## 5. Build and Deploy to Firebase Hosting (Spark Free Plan)
-
-```bash
-npm install
-npm run build
-firebase deploy --only hosting
-```
-
-Your app will be live 24/7 over HTTPS at `https://<your-project-id>.web.app` with no paid infrastructure required.
-
-## 6. Install No Balance as an App on Android (Chrome)
-
-1. Open your deployed HTTPS URL in **Google Chrome** on Android.
-2. Tap the in-app **Install App** button (or tap Chrome's menu **⋮ → Install app / Add to Home screen**).
-3. Launch **No Balance** from your home screen—it opens in standalone full-screen mode without the browser address bar.
-
-On **iPhone / iPad (Safari)**: tap **Share → Add to Home Screen → Add**.
+- **Android (Chrome)**: Open your live `https://` Vercel URL in Chrome and tap the in-app **Install App** button (or Chrome menu **⋮ → Install app**).
+- **iPhone / iPad (Safari)**: Open your live `https://` Vercel URL in Safari and tap **Share → Add to Home Screen → Add**.
