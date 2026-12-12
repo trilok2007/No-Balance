@@ -1,0 +1,87 @@
+import React from 'react';
+import {
+  ShoppingBasket,
+  Utensils,
+  Home,
+  Users,
+  Car,
+  Shirt,
+  HeartPulse,
+  GraduationCap,
+  Gift,
+  Briefcase,
+  Building2,
+  Laptop,
+  TrendingUp,
+  CircleDollarSign,
+  Coffee,
+  Film,
+  Plane,
+  Zap,
+  Wifi,
+  Smartphone,
+  CreditCard,
+  Wallet,
+  BookOpen,
+  Music,
+  Dumbbell,
+  PawPrint,
+  Baby,
+  Wrench,
+  Sparkles,
+  Tag,
+  Landmark,
+  ArrowLeftRight,
+  Coins,
+  PiggyBank,
+  Receipt,
+  LucideIcon,
+} from 'lucide-react';
+
+export const CATEGORY_ICON_MAP: Record<string, LucideIcon> = {
+  ShoppingBasket,
+  Utensils,
+  Home,
+  Users,
+  Car,
+  Shirt,
+  HeartPulse,
+  GraduationCap,
+  Gift,
+  Briefcase,
+  Building2,
+  Laptop,
+  TrendingUp,
+  CircleDollarSign,
+  Coffee,
+  Film,
+  Plane,
+  Zap,
+  Wifi,
+  Smartphone,
+  CreditCard,
+  Wallet,
+  BookOpen,
+  Music,
+  Dumbbell,
+  PawPrint,
+  Baby,
+  Wrench,
+  Sparkles,
+  Tag,
+  Landmark,
+  ArrowLeftRight,
+  Coins,
+  PiggyBank,
+  Receipt,
+};
+
+export const AVAILABLE_ICON_NAMES = Object.keys(CATEGORY_ICON_MAP);
+
+export const CategoryIcon: React.FC<{
+  name?: string;
+  className?: string;
+}> = ({ name, className = 'w-5 h-5' }) => {
+  const Icon = (name && CATEGORY_ICON_MAP[name]) || Tag;
+  return <Icon className={className} />;
+};

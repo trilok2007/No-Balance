@@ -1,0 +1,6 @@
+{
+  "name": "No Balance",
+  "description": "Personal money management powered by your own Google Sheets workbook. Track expenses, income, transfers, budgets, and spending analytics seamlessly across mobile and desktop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
