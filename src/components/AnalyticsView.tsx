@@ -24,8 +24,10 @@ import {
   formatCurrency,
   formatDisplayDate,
   formatDisplayTime,
+  getTransactionCategoryBreakdown,
   isDateInRange,
   parseLocalDate,
+  toLocalDateString,
 } from '../utils/format';
 import { CategoryIcon } from '../utils/icons';
 import { DatePeriodBar } from './DatePeriodBar';
@@ -179,10 +181,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
     for (const tx of source) {
       let key = tx.date;
-      let label = tx.date.slice(5); // MM-DD
+      const [, mm, dd] = tx.date.split('-');
+      let label = dd && mm ? `${dd}/${mm}` : tx.date.slice(5);
       if (granularity === 'weekly') {
         key = getWeekStartKey(tx.date);
-        label = `Wk ${key.slice(5)}`;
+        const [, wMm, wDd] = key.split('-');
+        label = wDd && wMm ? `Wk ${wDd}/${wMm}` : `Wk ${key.slice(5)}`;
       } else if (granularity === 'monthly') {
         key = tx.date.slice(0, 7);
         const [y, m] = key.split('-').map(Number);
@@ -205,14 +209,20 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     return Object.values(buckets).sort((a, b) => a.key.localeCompare(b.key));
   }, [periodTransactions, transactions, granularity]);
 
-  // Category Analysis
+  // Category Analysis (Split Transactions attribute exact sub-item amounts without double counting total spend)
   const categoryStats = useMemo(() => {
     const map: Record<string, { amount: number; count: number }> = {};
     for (const tx of periodExpenses) {
-      const cat = tx.category || 'Uncategorized';
-      if (!map[cat]) map[cat] = { amount: 0, count: 0 };
-      map[cat].amount += tx.amount;
-      map[cat].count += 1;
+      const seenCatsInTx = new Set<string>();
+      for (const alloc of getTransactionCategoryBreakdown(tx)) {
+        const cat = alloc.category || 'Uncategorized';
+        if (!map[cat]) map[cat] = { amount: 0, count: 0 };
+        map[cat].amount += alloc.amount;
+        if (!seenCatsInTx.has(cat)) {
+          map[cat].count += 1;
+          seenCatsInTx.add(cat);
+        }
+      }
     }
     const list = Object.entries(map)
       .map(([name, info], idx) => ({
@@ -249,11 +259,15 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     for (const tx of transactions) {
       if (tx.type !== 'Expense') continue;
       if (tx.date.startsWith(curPrefix)) {
-        curMap[tx.category] = (curMap[tx.category] || 0) + tx.amount;
-        names.add(tx.category);
+        for (const alloc of getTransactionCategoryBreakdown(tx)) {
+          curMap[alloc.category] = (curMap[alloc.category] || 0) + alloc.amount;
+          names.add(alloc.category);
+        }
       } else if (tx.date.startsWith(prevPrefix)) {
-        prevMap[tx.category] = (prevMap[tx.category] || 0) + tx.amount;
-        names.add(tx.category);
+        for (const alloc of getTransactionCategoryBreakdown(tx)) {
+          prevMap[alloc.category] = (prevMap[alloc.category] || 0) + alloc.amount;
+          names.add(alloc.category);
+        }
       }
     }
 
@@ -267,13 +281,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       .slice(0, 7);
   }, [transactions]);
 
-  // Category Budgets Utilization (Current Month)
+  // Category Budgets Utilization (Current Local Month)
   const categoryBudgetProgress = useMemo(() => {
-    const curPrefix = new Date().toISOString().slice(0, 7);
+    const curPrefix = toLocalDateString().slice(0, 7);
     const spentByCat: Record<string, number> = {};
     for (const tx of transactions) {
       if (tx.type === 'Expense' && tx.date.startsWith(curPrefix)) {
-        spentByCat[tx.category] = (spentByCat[tx.category] || 0) + tx.amount;
+        for (const alloc of getTransactionCategoryBreakdown(tx)) {
+          spentByCat[alloc.category] =
+            (spentByCat[alloc.category] || 0) + alloc.amount;
+        }
       }
     }
 
@@ -365,35 +382,49 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       .sort((a, b) => b.amount - a.amount);
   }, [periodExpenses, coreMetrics.totalExpense]);
 
-  // Custom Analysis Results
+  // Custom Analysis Results (handles split category allocations accurately)
   const customAnalysis = useMemo(() => {
-    const matched = periodTransactions.filter((tx) => {
-      if (tx.type === 'Transfer') return false;
+    const matchedEntries: Array<{ tx: Transaction; effectiveAmount: number }> = [];
+    for (const tx of periodTransactions) {
+      if (tx.type === 'Transfer') continue;
       if (customType !== 'ALL' && tx.type !== (customType as TransactionType))
-        return false;
-      if (customCategory !== 'ALL' && tx.category !== customCategory)
-        return false;
+        continue;
       if (customPurchase !== 'ALL' && tx.purchaseType !== customPurchase)
-        return false;
+        continue;
       if (customPayment !== 'ALL' && tx.paymentMethod !== customPayment)
-        return false;
-      return true;
-    });
+        continue;
 
-    const total = matched.reduce((s, t) => s + t.amount, 0);
-    const avg = matched.length > 0 ? total / matched.length : 0;
+      if (customCategory !== 'ALL') {
+        const breakdown = getTransactionCategoryBreakdown(tx);
+        const catSum = breakdown
+          .filter((b) => b.category === customCategory)
+          .reduce((s, b) => s + b.amount, 0);
+        if (catSum <= 0) continue;
+        matchedEntries.push({ tx, effectiveAmount: catSum });
+      } else {
+        matchedEntries.push({ tx, effectiveAmount: tx.amount });
+      }
+    }
+
+    const matched = matchedEntries.map((e) => e.tx);
+    const total = matchedEntries.reduce((s, e) => s + e.effectiveAmount, 0);
+    const avg = matchedEntries.length > 0 ? total / matchedEntries.length : 0;
     const shareOfPeriodSpend =
       customType === 'Expense' && coreMetrics.totalExpense > 0
         ? (total / coreMetrics.totalExpense) * 100
         : null;
 
     const dailyMap: Record<string, number> = {};
-    for (const tx of matched) {
-      dailyMap[tx.date] = (dailyMap[tx.date] || 0) + tx.amount;
+    for (const entry of matchedEntries) {
+      dailyMap[entry.tx.date] =
+        (dailyMap[entry.tx.date] || 0) + entry.effectiveAmount;
     }
     const chartData = Object.entries(dailyMap)
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([date, amount]) => ({ label: date.slice(5), amount }));
+      .map(([date, amount]) => {
+        const [, mm, dd] = date.split('-');
+        return { label: dd && mm ? `${dd}/${mm}` : date.slice(5), amount };
+      });
 
     return { matched, total, avg, shareOfPeriodSpend, chartData };
   }, [
@@ -409,7 +440,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     const set = new Set<string>();
     for (const c of categories) set.add(c.name);
     for (const t of transactions) {
-      if (t.category && t.type !== 'Transfer') set.add(t.category);
+      if (t.type === 'Transfer') continue;
+      for (const alloc of getTransactionCategoryBreakdown(t)) {
+        if (alloc.category && alloc.category !== 'Split') {
+          set.add(alloc.category);
+        }
+      }
     }
     return Array.from(set).sort();
   }, [categories, transactions]);

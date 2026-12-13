@@ -2,7 +2,11 @@ export type TransactionType = 'Expense' | 'Income' | 'Transfer';
 export type PurchaseType = 'Need' | 'Want' | '';
 export type CategoryType = 'Expense' | 'Income';
 export type ThemePreference = 'light' | 'dark';
-export type DateFormatPreference = 'DD MMM YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD';
+export type DateFormatPreference =
+  | 'DD/MM/YYYY'
+  | 'DD MMM YYYY'
+  | 'MM/DD/YYYY'
+  | 'YYYY-MM-DD';
 
 export type DatePeriodPreset =
   | 'today'
@@ -22,6 +26,20 @@ export interface DateRangeFilter {
   endDate: string; // YYYY-MM-DD in local timezone
 }
 
+export interface CategorySplitItem {
+  id: string;
+  category: string;
+  amount: number;
+  description?: string;
+}
+
+export interface AmountSplitParticipant {
+  id: string;
+  name: string;
+  amount: number;
+  isSelf?: boolean;
+}
+
 export interface Transaction {
   id: string;
   date: string; // YYYY-MM-DD (local date)
@@ -37,7 +55,28 @@ export interface Transaction {
   toAccount: string;
   createdAt: string; // ISO 8601
   updatedAt: string; // ISO 8601
+  categorySplits?: CategorySplitItem[];
+  amountSplits?: AmountSplitParticipant[];
   isOfflineDraft?: boolean;
+}
+
+export type ReceivableSource = 'Split' | 'Manual';
+export type ReceivableStatus = 'Pending' | 'Received';
+
+export interface Receivable {
+  id: string;
+  source: ReceivableSource;
+  transactionId: string; // Empty string for manual receivables
+  transactionLabel: string; // Description or summary of parent tx
+  participantId?: string; // Matches AmountSplitParticipant.id when source === 'Split'
+  personName: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  status: ReceivableStatus;
+  note: string;
+  receivedAt: string; // ISO 8601 when marked received, else ''
+  createdAt: string; // ISO 8601
+  updatedAt: string; // ISO 8601
 }
 
 export interface Category {
@@ -87,6 +126,9 @@ export interface AppSettings {
   monthlyBudget: number;
   theme: ThemePreference;
   budgetAlerts: BudgetAlertThresholds;
+  paymentQrFileId?: string;
+  paymentQrMimeType?: string;
+  paymentQrFileName?: string;
 }
 
 export interface WorkbookData {
@@ -97,6 +139,7 @@ export interface WorkbookData {
   accounts: Account[];
   settings: AppSettings;
   budgets: Budget[];
+  receivables: Receivable[];
   lastSyncedAt: string | null;
 }
 
@@ -223,7 +266,7 @@ export function createDefaultSettings(): AppSettings {
   return {
     currency: 'INR',
     timezone: localTz,
-    dateFormat: 'DD MMM YYYY',
+    dateFormat: 'DD/MM/YYYY',
     preferredPaymentMethod: 'UPI',
     paymentMethods: [...DEFAULT_PAYMENT_METHODS],
     categoryIcons: defaultIcons,

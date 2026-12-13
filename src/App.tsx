@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
-import { Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { Loader2, CheckCircle2, AlertCircle, X, Share2 } from 'lucide-react';
 import {
   Account,
+  AmountSplitParticipant,
   AppSettings,
   Budget,
   Category,
+  CategoryType,
   ConfirmationRequest,
   DateRangeFilter,
+  Receivable,
   SyncConflict,
   SyncStatus,
   Transaction,
@@ -34,26 +37,52 @@ import {
   saveCachedWorkbook,
   saveCategoriesToSheet,
   saveOfflineDrafts,
+  saveReceivablesToSheet,
   saveSettingsToSheet,
   SyncConflictError,
   updateTransactionInSheet,
 } from './services/sheetsDb';
-import { formatCurrency, getPresetDateRange } from './utils/format';
+import {
+  deletePaymentQrFromDrive,
+  fetchPaymentQrFile,
+  findPaymentQrInDrive,
+  uploadPaymentQrToDrive,
+} from './services/qrStorage';
+import {
+  cleanupReceivablesAfterTransactionDelete,
+  inspectDeleteTransactionReceivables,
+  reconcileReceivablesForTransaction,
+} from './services/receivablesSync';
+import {
+  formatCurrency,
+  formatDisplayDate,
+  generateId,
+  getPresetDateRange,
+} from './utils/format';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { AppShell, NavTab } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { HistoryView } from './components/HistoryView';
+import { MoneyReceivedView } from './components/MoneyReceivedView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
 import { TransactionModal } from './components/TransactionModal';
+import { SharePaymentModal } from './components/SharePaymentModal';
 import { ConfirmModal, ConflictModal } from './components/ConfirmModal';
 import { BrandMark } from './components/BrandMark';
+
+interface SharePayload {
+  totalAmount: number;
+  participants: AmountSplitParticipant[];
+}
 
 interface ToastMessage {
   id: number;
   text: string;
   tone: 'success' | 'error' | 'info';
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export default function App() {
@@ -78,18 +107,35 @@ export default function App() {
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
+  // Payment QR (loaded privately via Google Drive Bearer auth, kept strictly in memory)
+  const [qrFile, setQrFile] = useState<File | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+
+  // Share Group Payment Modal state
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
+
   const [confirmRequest, setConfirmRequest] =
     useState<ConfirmationRequest | null>(null);
   const [syncConflict, setSyncConflict] = useState<SyncConflict | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const showToast = useCallback(
-    (text: string, tone: ToastMessage['tone'] = 'success') => {
+    (
+      text: string,
+      tone: ToastMessage['tone'] = 'success',
+      action?: { label: string; onClick: () => void }
+    ) => {
       const id = Date.now();
-      setToast({ id, text, tone });
+      setToast({
+        id,
+        text,
+        tone,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
       window.setTimeout(() => {
         setToast((cur) => (cur?.id === id ? null : cur));
-      }, 4200);
+      }, action ? 7000 : 4200);
     },
     []
   );
@@ -150,6 +196,55 @@ export default function App() {
     [showToast]
   );
 
+  // Privately load user's uploaded Payment QR from Google Drive (never exposed publicly)
+  const loadPrivateQrCode = useCallback(
+    async (data: WorkbookData, token: string, uid: string) => {
+      setQrLoading(true);
+      try {
+        let fileId = data.settings.paymentQrFileId;
+        let mimeType = data.settings.paymentQrMimeType;
+        let fileName = data.settings.paymentQrFileName;
+
+        // Fallback discovery across devices if settings hadn't saved fileId yet
+        if (!fileId) {
+          const discovered = await findPaymentQrInDrive(token);
+          if (discovered) {
+            fileId = discovered.fileId;
+            mimeType = discovered.mimeType;
+            fileName = discovered.fileName;
+            const patchedSettings: AppSettings = {
+              ...data.settings,
+              paymentQrFileId: fileId,
+              paymentQrMimeType: mimeType,
+              paymentQrFileName: fileName,
+            };
+            const patchedData = { ...data, settings: patchedSettings };
+            setWorkbook(patchedData);
+            saveCachedWorkbook(uid, patchedData);
+          }
+        }
+
+        if (fileId) {
+          const file = await fetchPaymentQrFile(
+            fileId,
+            token,
+            mimeType,
+            fileName
+          );
+          setQrFile(file);
+        } else {
+          setQrFile(null);
+        }
+      } catch {
+        // Non-fatal; user can still use the app or re-upload QR
+        setQrFile(null);
+      } finally {
+        setQrLoading(false);
+      }
+    },
+    []
+  );
+
   const bootstrapWorkbook = useCallback(
     async (authedUser: User, token: string) => {
       setSyncStatus('initializing');
@@ -161,6 +256,7 @@ export default function App() {
         const data = await initializeOrLoadWorkbook(authedUser.uid, token);
         setWorkbook(data);
         setSyncStatus('synced');
+        void loadPrivateQrCode(data, token, authedUser.uid);
       } catch (err) {
         if (err instanceof AuthExpiredError) {
           clearInMemoryToken();
@@ -177,7 +273,7 @@ export default function App() {
         }
       }
     },
-    []
+    [loadPrivateQrCode]
   );
 
   const handleSignIn = async (forceConsent = false) => {
@@ -221,11 +317,20 @@ export default function App() {
       );
       setWorkbook(fresh);
       setSyncStatus('synced');
+      void loadPrivateQrCode(fresh, token, user.uid);
       showToast('Synced with Google Sheets', 'success');
     } catch (err) {
       handleApiError(err, 'Could not refresh data from Google Sheets.');
     }
-  }, [user, workbook, isOnline, accessToken, showToast, handleApiError]);
+  }, [
+    user,
+    workbook,
+    isOnline,
+    accessToken,
+    showToast,
+    handleApiError,
+    loadPrivateQrCode,
+  ]);
 
   const handleSyncOfflineDrafts = useCallback(async () => {
     if (!user || !workbook || offlineDrafts.length === 0 || !isOnline) return;
@@ -238,11 +343,21 @@ export default function App() {
     setSyncStatus('syncing');
     const remaining: Transaction[] = [];
     let uploadedCount = 0;
+    let workingReceivables = workbook.receivables || [];
+    let receivablesChanged = false;
 
     for (const draft of offlineDrafts) {
       try {
         const cleanTx: Transaction = { ...draft, isOfflineDraft: false };
         await appendTransactionToSheet(workbook.spreadsheetId, cleanTx, token);
+        const recResult = reconcileReceivablesForTransaction(
+          workingReceivables,
+          cleanTx
+        );
+        if (recResult.changed) {
+          workingReceivables = recResult.nextReceivables;
+          receivablesChanged = true;
+        }
         uploadedCount++;
       } catch (err) {
         if (err instanceof AuthExpiredError) {
@@ -251,6 +366,18 @@ export default function App() {
           break;
         }
         remaining.push(draft);
+      }
+    }
+
+    if (receivablesChanged) {
+      try {
+        await saveReceivablesToSheet(
+          workbook.spreadsheetId,
+          workingReceivables,
+          token
+        );
+      } catch {
+        // Non-fatal; will reconcile on next edit
       }
     }
 
@@ -289,7 +416,14 @@ export default function App() {
     if (isOnline && user && workbook && accessToken && offlineDrafts.length > 0) {
       void handleSyncOfflineDrafts();
     }
-  }, [isOnline, user, workbook, accessToken, offlineDrafts.length, handleSyncOfflineDrafts]);
+  }, [
+    isOnline,
+    user,
+    workbook,
+    accessToken,
+    offlineDrafts.length,
+    handleSyncOfflineDrafts,
+  ]);
 
   // Combined transactions (synced + clearly tagged offline drafts)
   const mergedTransactions = useMemo(() => {
@@ -308,7 +442,77 @@ export default function App() {
     });
   }, [workbook?.transactions, offlineDrafts]);
 
-  // ---------- Transaction Handlers ----------
+  const pendingReceivablesCount = useMemo(
+    () =>
+      (workbook?.receivables || []).filter((r) => r.status === 'Pending')
+        .length,
+    [workbook?.receivables]
+  );
+
+  // ---------- Quick Custom Category Creation (Feature 1) ----------
+
+  const handleQuickCreateCategory = async (params: {
+    name: string;
+    icon: string;
+    type: CategoryType;
+  }): Promise<Category> => {
+    if (!user || !workbook) throw new Error('Workbook not initialized.');
+    const token = accessToken || getAccessToken();
+    if (!token) {
+      setSyncStatus('auth_expired');
+      throw new Error('Your Google session expired. Please reconnect.');
+    }
+
+    const sameTypeCount = workbook.categories.filter(
+      (c) => c.type === params.type
+    ).length;
+
+    const newCat: Category = {
+      id: generateId(params.type === 'Expense' ? 'cat_exp' : 'cat_inc'),
+      name: params.name.trim(),
+      type: params.type,
+      displayOrder: sameTypeCount + 1,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+      icon: params.icon || 'Tag',
+      isPrimary: false,
+    };
+
+    const nextCategories = [...workbook.categories, newCat];
+    const nextSettings: AppSettings = {
+      ...workbook.settings,
+      categoryIcons: {
+        ...workbook.settings.categoryIcons,
+        [newCat.id]: newCat.icon,
+      },
+    };
+
+    setSyncStatus('syncing');
+    try {
+      await saveCategoriesToSheet(
+        workbook.spreadsheetId,
+        nextCategories,
+        nextSettings,
+        token
+      );
+      const nextWorkbook: WorkbookData = {
+        ...workbook,
+        categories: nextCategories,
+        settings: nextSettings,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      setWorkbook(nextWorkbook);
+      saveCachedWorkbook(user.uid, nextWorkbook);
+      setSyncStatus('synced');
+      showToast(`Category "${newCat.name}" added`, 'success');
+      return newCat;
+    } catch (err) {
+      handleApiError(err, 'Could not save new category.');
+      throw err;
+    }
+  };
+
+  // ---------- Transaction Handlers (with Split Transaction & Split Amount Receivables Sync) ----------
 
   const handleSaveNewTransaction = async (tx: Transaction) => {
     if (!user || !workbook) throw new Error('Workbook not initialized.');
@@ -334,15 +538,46 @@ export default function App() {
     setSyncStatus('syncing');
     try {
       await appendTransactionToSheet(workbook.spreadsheetId, tx, token);
+
+      // Feature 8A: Automatically create Pending receivables for non-self Split Amount participants
+      const recSync = reconcileReceivablesForTransaction(
+        workbook.receivables || [],
+        tx
+      );
+      if (recSync.changed) {
+        await saveReceivablesToSheet(
+          workbook.spreadsheetId,
+          recSync.nextReceivables,
+          token
+        );
+      }
+
       const nextWorkbook: WorkbookData = {
         ...workbook,
         transactions: [tx, ...workbook.transactions],
+        receivables: recSync.nextReceivables,
         lastSyncedAt: new Date().toISOString(),
       };
       setWorkbook(nextWorkbook);
       saveCachedWorkbook(user.uid, nextWorkbook);
       setSyncStatus('synced');
-      showToast(`${tx.type} saved to Google Sheets`, 'success');
+
+      if (tx.amountSplits && tx.amountSplits.length > 0) {
+        const shareData: SharePayload = {
+          totalAmount: tx.amount,
+          participants: tx.amountSplits,
+        };
+        showToast(
+          `${tx.type} saved & split added to Money Received`,
+          'success',
+          {
+            label: 'Share Split',
+            onClick: () => setSharePayload(shareData),
+          }
+        );
+      } else {
+        showToast(`${tx.type} saved to Google Sheets`, 'success');
+      }
     } catch (err) {
       handleApiError(err, 'Failed to save transaction to Google Sheets.');
       throw err;
@@ -382,17 +617,37 @@ export default function App() {
         token,
         forceOverwrite
       );
+
+      // Feature 10: Reconcile associated receivables transparently without deleting Received records
+      const recSync = reconcileReceivablesForTransaction(
+        workbook.receivables || [],
+        updatedTx
+      );
+      if (recSync.changed) {
+        await saveReceivablesToSheet(
+          workbook.spreadsheetId,
+          recSync.nextReceivables,
+          token
+        );
+      }
+
       const nextWorkbook: WorkbookData = {
         ...workbook,
         transactions: workbook.transactions.map((t) =>
           t.id === updatedTx.id ? updatedTx : t
         ),
+        receivables: recSync.nextReceivables,
         lastSyncedAt: new Date().toISOString(),
       };
       setWorkbook(nextWorkbook);
       saveCachedWorkbook(user.uid, nextWorkbook);
       setSyncStatus('synced');
-      showToast('Transaction updated in Google Sheets', 'success');
+
+      if (recSync.warnings.length > 0) {
+        showToast(recSync.warnings[0], 'info');
+      } else {
+        showToast('Transaction updated in Google Sheets', 'success');
+      }
     } catch (err) {
       if (err instanceof SyncConflictError) {
         setSyncStatus('synced');
@@ -413,25 +668,37 @@ export default function App() {
     originalUpdatedAt: string
   ) => {
     if (!workbook) return;
-    // Mandatory explicit user confirmation before mutating existing spreadsheet row
+
+    const previewSync = reconcileReceivablesForTransaction(
+      workbook.receivables || [],
+      updatedTx
+    );
+
+    const details = [
+      `Type: ${updatedTx.type} · Amount: ${formatCurrency(
+        updatedTx.amount,
+        workbook.settings.currency
+      )}`,
+      `Category: ${
+        updatedTx.type === 'Transfer'
+          ? `${updatedTx.fromAccount} → ${updatedTx.toAccount}`
+          : updatedTx.categorySplits && updatedTx.categorySplits.length > 0
+          ? `Split (${updatedTx.categorySplits.length} categories)`
+          : updatedTx.category
+      }`,
+      `Date: ${formatDisplayDate(updatedTx.date, workbook.settings.dateFormat)} at ${
+        updatedTx.time
+      }`,
+      ...previewSync.warnings,
+    ];
+
     await new Promise<void>((resolve) => {
       setConfirmRequest({
         title: 'Update transaction in Google Sheets?',
         description:
-          'This will update the existing row in your Transactions worksheet.',
+          'This will update the existing row in your Transactions worksheet and keep any linked Money Received entries synchronized.',
         confirmLabel: 'Update Row',
-        details: [
-          `Type: ${updatedTx.type} · Amount: ${formatCurrency(
-            updatedTx.amount,
-            workbook.settings.currency
-          )}`,
-          `Category: ${
-            updatedTx.type === 'Transfer'
-              ? `${updatedTx.fromAccount} → ${updatedTx.toAccount}`
-              : updatedTx.category
-          }`,
-          `Date: ${updatedTx.date} at ${updatedTx.time}`,
-        ],
+        details,
         onConfirm: async () => {
           await executeEditTransaction(updatedTx, originalUpdatedAt, false);
           resolve();
@@ -445,6 +712,36 @@ export default function App() {
     if (!user || !workbook) return;
 
     const isDraft = Boolean(tx.isOfflineDraft);
+    const impact = inspectDeleteTransactionReceivables(
+      workbook.receivables || [],
+      tx.id
+    );
+
+    const details: string[] = [
+      `${tx.type}: ${formatCurrency(tx.amount, workbook.settings.currency)}`,
+      tx.type === 'Transfer'
+        ? `${tx.fromAccount} → ${tx.toAccount}`
+        : `${tx.description || tx.category} (${tx.paymentMethod})`,
+      `Date: ${formatDisplayDate(tx.date, workbook.settings.dateFormat)} at ${
+        tx.time
+      }`,
+    ];
+
+    if (impact.linkedPending.length > 0) {
+      details.push(
+        `Money Received: ${impact.linkedPending.length} linked Pending entr${
+          impact.linkedPending.length === 1 ? 'y' : 'ies'
+        } will be removed.`
+      );
+    }
+    if (impact.linkedReceived.length > 0) {
+      details.push(
+        `Money Received: ${impact.linkedReceived.length} already-Received record${
+          impact.linkedReceived.length === 1 ? '' : 's'
+        } will be preserved (not silently deleted).`
+      );
+    }
+
     setConfirmRequest({
       title: isDraft
         ? 'Delete local offline draft?'
@@ -454,13 +751,7 @@ export default function App() {
         : 'This will permanently delete the matching row from your Transactions worksheet in Google Drive. Balances and analytics will recalculate immediately.',
       confirmLabel: 'Delete',
       tone: 'danger',
-      details: [
-        `${tx.type}: ${formatCurrency(tx.amount, workbook.settings.currency)}`,
-        tx.type === 'Transfer'
-          ? `${tx.fromAccount} → ${tx.toAccount}`
-          : `${tx.description || tx.category} (${tx.paymentMethod})`,
-        `Date: ${tx.date} at ${tx.time}`,
-      ],
+      details,
       onConfirm: async () => {
         if (isDraft) {
           const nextDrafts = offlineDrafts.filter((d) => d.id !== tx.id);
@@ -483,17 +774,263 @@ export default function App() {
             tx.id,
             token
           );
+
+          const cleaned = cleanupReceivablesAfterTransactionDelete(
+            workbook.receivables || [],
+            tx.id
+          );
+          if (cleaned.changed) {
+            await saveReceivablesToSheet(
+              workbook.spreadsheetId,
+              cleaned.nextReceivables,
+              token
+            );
+          }
+
           const nextWorkbook: WorkbookData = {
             ...workbook,
             transactions: workbook.transactions.filter((t) => t.id !== tx.id),
+            receivables: cleaned.nextReceivables,
             lastSyncedAt: new Date().toISOString(),
           };
           setWorkbook(nextWorkbook);
           saveCachedWorkbook(user.uid, nextWorkbook);
           setSyncStatus('synced');
-          showToast('Transaction deleted from Google Sheets', 'success');
+          showToast(
+            impact.linkedReceived.length > 0
+              ? 'Transaction deleted; already-received payment records preserved'
+              : 'Transaction deleted from Google Sheets',
+            'success'
+          );
         } catch (err) {
           handleApiError(err, 'Failed to delete transaction.');
+        }
+      },
+    });
+  };
+
+  // ---------- Money Received Handlers (Strictly Separate from Expenses/Income/Balances) ----------
+
+  const handleToggleReceivableStatus = async (entry: Receivable) => {
+    if (!user || !workbook) return;
+    const token = accessToken || getAccessToken();
+    if (!token) {
+      setSyncStatus('auth_expired');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextStatus = entry.status === 'Received' ? 'Pending' : 'Received';
+    const nextReceivables = (workbook.receivables || []).map((r) =>
+      r.id === entry.id
+        ? {
+            ...r,
+            status: nextStatus as Receivable['status'],
+            receivedAt: nextStatus === 'Received' ? nowIso : '',
+            updatedAt: nowIso,
+          }
+        : r
+    );
+
+    setSyncStatus('syncing');
+    try {
+      await saveReceivablesToSheet(
+        workbook.spreadsheetId,
+        nextReceivables,
+        token
+      );
+      const nextWorkbook: WorkbookData = {
+        ...workbook,
+        receivables: nextReceivables,
+        lastSyncedAt: nowIso,
+      };
+      setWorkbook(nextWorkbook);
+      saveCachedWorkbook(user.uid, nextWorkbook);
+      setSyncStatus('synced');
+      showToast(
+        nextStatus === 'Received'
+          ? `Marked ${entry.personName} as Received`
+          : `Reverted ${entry.personName} back to Pending`,
+        'success'
+      );
+    } catch (err) {
+      handleApiError(err, 'Failed to update status in Google Sheets.');
+    }
+  };
+
+  const handleSaveManualReceivable = async (
+    entry: Receivable,
+    isEdit: boolean
+  ) => {
+    if (!user || !workbook) throw new Error('Workbook not initialized.');
+    const token = accessToken || getAccessToken();
+    if (!token) {
+      setSyncStatus('auth_expired');
+      throw new Error('Google session expired. Please reconnect.');
+    }
+
+    const existing = workbook.receivables || [];
+    const nextReceivables = isEdit
+      ? existing.map((r) => (r.id === entry.id ? entry : r))
+      : [entry, ...existing];
+
+    setSyncStatus('syncing');
+    try {
+      await saveReceivablesToSheet(
+        workbook.spreadsheetId,
+        nextReceivables,
+        token
+      );
+      const nextWorkbook: WorkbookData = {
+        ...workbook,
+        receivables: nextReceivables,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      setWorkbook(nextWorkbook);
+      saveCachedWorkbook(user.uid, nextWorkbook);
+      setSyncStatus('synced');
+      showToast(
+        isEdit
+          ? 'Updated Money Received entry'
+          : `Added ${entry.personName} to Money Received`,
+        'success'
+      );
+    } catch (err) {
+      handleApiError(err, 'Failed to save Money Received entry.');
+      throw err;
+    }
+  };
+
+  const handleDeleteReceivable = (entry: Receivable) => {
+    if (!user || !workbook) return;
+    setConfirmRequest({
+      title: 'Delete Money Received entry?',
+      description:
+        'This removes the record from your Money Received tracker in Google Sheets. Your expense and income history will not be affected.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+      details: [
+        `Person: ${entry.personName}`,
+        `Amount: ${formatCurrency(entry.amount, workbook.settings.currency)} (${entry.status})`,
+        `Date: ${formatDisplayDate(entry.date, workbook.settings.dateFormat)}`,
+      ],
+      onConfirm: async () => {
+        const token = accessToken || getAccessToken();
+        if (!token) {
+          setSyncStatus('auth_expired');
+          return;
+        }
+        const nextReceivables = (workbook.receivables || []).filter(
+          (r) => r.id !== entry.id
+        );
+        setSyncStatus('syncing');
+        try {
+          await saveReceivablesToSheet(
+            workbook.spreadsheetId,
+            nextReceivables,
+            token
+          );
+          const nextWorkbook: WorkbookData = {
+            ...workbook,
+            receivables: nextReceivables,
+            lastSyncedAt: new Date().toISOString(),
+          };
+          setWorkbook(nextWorkbook);
+          saveCachedWorkbook(user.uid, nextWorkbook);
+          setSyncStatus('synced');
+          showToast('Money Received entry deleted', 'success');
+        } catch (err) {
+          handleApiError(err, 'Failed to delete entry.');
+        }
+      },
+    });
+  };
+
+  // ---------- Payment QR Upload / Delete (Private Google Drive) ----------
+
+  const handleUploadQr = async (file: File) => {
+    if (!user || !workbook) throw new Error('Workbook not initialized.');
+    const token = accessToken || getAccessToken();
+    if (!token) {
+      setSyncStatus('auth_expired');
+      throw new Error('Google session expired. Please reconnect.');
+    }
+
+    setSyncStatus('syncing');
+    try {
+      const uploaded = await uploadPaymentQrToDrive(
+        file,
+        token,
+        workbook.settings.paymentQrFileId
+      );
+      const nextSettings: AppSettings = {
+        ...workbook.settings,
+        paymentQrFileId: uploaded.fileId,
+        paymentQrMimeType: uploaded.mimeType,
+        paymentQrFileName: uploaded.fileName,
+      };
+      await saveSettingsToSheet(workbook.spreadsheetId, nextSettings, token);
+      const nextWorkbook: WorkbookData = {
+        ...workbook,
+        settings: nextSettings,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      setWorkbook(nextWorkbook);
+      saveCachedWorkbook(user.uid, nextWorkbook);
+      setQrFile(file);
+      setSyncStatus('synced');
+      showToast('Payment QR code saved privately to your Google Drive', 'success');
+    } catch (err) {
+      handleApiError(err, 'Failed to upload Payment QR code.');
+      throw err;
+    }
+  };
+
+  const handleDeleteQr = async () => {
+    if (!user || !workbook) return;
+    setConfirmRequest({
+      title: 'Delete your Payment QR code?',
+      description:
+        'This will permanently remove your uploaded Payment QR image from Google Drive.',
+      confirmLabel: 'Delete QR',
+      tone: 'danger',
+      onConfirm: async () => {
+        const token = accessToken || getAccessToken();
+        if (!token) {
+          setSyncStatus('auth_expired');
+          return;
+        }
+        setSyncStatus('syncing');
+        try {
+          if (workbook.settings.paymentQrFileId) {
+            await deletePaymentQrFromDrive(
+              workbook.settings.paymentQrFileId,
+              token
+            );
+          }
+          const nextSettings: AppSettings = {
+            ...workbook.settings,
+            paymentQrFileId: undefined,
+            paymentQrMimeType: undefined,
+            paymentQrFileName: undefined,
+          };
+          await saveSettingsToSheet(
+            workbook.spreadsheetId,
+            nextSettings,
+            token
+          );
+          const nextWorkbook: WorkbookData = {
+            ...workbook,
+            settings: nextSettings,
+            lastSyncedAt: new Date().toISOString(),
+          };
+          setWorkbook(nextWorkbook);
+          saveCachedWorkbook(user.uid, nextWorkbook);
+          setQrFile(null);
+          setSyncStatus('synced');
+          showToast('Payment QR code deleted', 'success');
+        } catch (err) {
+          handleApiError(err, 'Failed to delete Payment QR code.');
         }
       },
     });
@@ -653,6 +1190,7 @@ export default function App() {
     setUser(null);
     setAccessToken(null);
     setWorkbook(null);
+    setQrFile(null);
     setOfflineDrafts([]);
     setSyncStatus('idle');
     showToast('Signed out', 'info');
@@ -670,6 +1208,7 @@ export default function App() {
         setUser(null);
         setAccessToken(null);
         setWorkbook(null);
+        setQrFile(null);
         setOfflineDrafts([]);
         setSyncStatus('idle');
         showToast('Google account disconnected', 'info');
@@ -764,6 +1303,7 @@ export default function App() {
         lastSyncedAt={workbook.lastSyncedAt}
         isOnline={isOnline}
         offlineDraftCount={offlineDrafts.length}
+        pendingReceivablesCount={pendingReceivablesCount}
         onManualSync={() => void handleManualSync()}
         onSyncDrafts={() => void handleSyncOfflineDrafts()}
         onReconnect={() => void handleSignIn(true)}
@@ -805,6 +1345,20 @@ export default function App() {
               setEditingTx(null);
               setTxModalOpen(true);
             }}
+            onShareSplitTransaction={(payload) => setSharePayload(payload)}
+          />
+        )}
+
+        {activeTab === 'receivables' && (
+          <MoneyReceivedView
+            receivables={workbook.receivables || []}
+            transactions={mergedTransactions}
+            settings={workbook.settings}
+            isOnline={isOnline}
+            onToggleStatus={handleToggleReceivableStatus}
+            onSaveManualReceivable={handleSaveManualReceivable}
+            onDeleteReceivable={handleDeleteReceivable}
+            onShareSplitTransaction={(payload) => setSharePayload(payload)}
           />
         )}
 
@@ -829,6 +1383,10 @@ export default function App() {
             workbook={workbook}
             syncStatus={syncStatus}
             isOnline={isOnline}
+            qrFile={qrFile}
+            qrLoading={qrLoading}
+            onUploadQr={handleUploadQr}
+            onDeleteQr={handleDeleteQr}
             onSaveSettings={handleSaveSettings}
             onSaveCategories={handleSaveCategories}
             onSaveAccounts={handleSaveAccounts}
@@ -855,6 +1413,21 @@ export default function App() {
         }}
         onSaveNew={handleSaveNewTransaction}
         onSaveEdit={handleRequestEditTransaction}
+        onQuickCreateCategory={handleQuickCreateCategory}
+        onOpenSharePayment={(payload) => setSharePayload(payload)}
+      />
+
+      {/* Share Group Payment Modal (Strict WhatsApp format + Private QR image attachment) */}
+      <SharePaymentModal
+        isOpen={Boolean(sharePayload)}
+        totalAmount={sharePayload?.totalAmount ?? 0}
+        participants={sharePayload?.participants ?? []}
+        currencyCode={workbook.settings.currency}
+        qrFile={qrFile}
+        qrLoading={qrLoading}
+        hasQrConfigured={Boolean(workbook.settings.paymentQrFileId)}
+        onClose={() => setSharePayload(null)}
+        onOpenQrSettings={() => setActiveTab('settings')}
       />
 
       {/* Mandatory User Confirmation Dialog for Destructive / Mutating Workspace Operations */}
@@ -889,7 +1462,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-4 right-4 left-4 sm:left-auto z-50 flex items-center justify-between gap-3 sm:max-w-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131924] px-4 py-3 shadow-lg"
+          className="fixed top-4 right-4 left-4 sm:left-auto z-50 flex items-center justify-between gap-3 sm:max-w-md rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131924] px-4 py-3 shadow-lg"
         >
           <div className="flex items-center gap-2.5 text-xs font-medium text-slate-800 dark:text-slate-100">
             {toast.tone === 'error' ? (
@@ -899,14 +1472,30 @@ export default function App() {
             )}
             <span>{toast.text}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
-            aria-label="Dismiss notification"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {toast.actionLabel && toast.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.onAction;
+                  setToast(null);
+                  fn?.();
+                }}
+                className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <Share2 className="w-3 h-3" />
+                <span>{toast.actionLabel}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
     </>

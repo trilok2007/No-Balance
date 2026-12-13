@@ -1,8 +1,10 @@
 import {
   Account,
+  AmountSplitParticipant,
   AppSettings,
   Budget,
   Category,
+  CategorySplitItem,
   createDefaultAccounts,
   createDefaultCategories,
   createDefaultSettings,
@@ -10,6 +12,9 @@ import {
   DEFAULT_INCOME_CATEGORIES,
   DEFAULT_PAYMENT_METHODS,
   PurchaseType,
+  Receivable,
+  ReceivableSource,
+  ReceivableStatus,
   Transaction,
   TransactionType,
   WorkbookData,
@@ -23,6 +28,7 @@ export const SHEET_NAMES = {
   ACCOUNTS: 'Accounts',
   SETTINGS: 'Settings',
   BUDGETS: 'Budgets',
+  RECEIVABLES: 'Receivables',
 } as const;
 
 export const HEADERS = {
@@ -41,6 +47,8 @@ export const HEADERS = {
     'To Account',
     'Created At',
     'Updated At',
+    'Category Splits',
+    'Amount Splits',
   ],
   CATEGORIES: [
     'Category ID',
@@ -66,6 +74,21 @@ export const HEADERS = {
     'Start Date',
     'End Date',
     'Created At',
+  ],
+  RECEIVABLES: [
+    'Receivable ID',
+    'Source Type',
+    'Transaction ID',
+    'Transaction Label',
+    'Participant ID',
+    'Person Name',
+    'Amount',
+    'Date',
+    'Status',
+    'Note',
+    'Received At',
+    'Created At',
+    'Updated At',
   ],
 };
 
@@ -162,6 +185,19 @@ export function loadCachedWorkbook(uid: string): WorkbookData | null {
         createdAt: normalizeSheetIso(tx.createdAt),
         updatedAt: normalizeSheetIso(tx.updatedAt),
       }));
+    }
+    if (parsed) {
+      parsed.receivables = Array.isArray(parsed.receivables)
+        ? parsed.receivables.map((r) => ({
+            ...r,
+            date: normalizeSheetDate(r.date),
+            createdAt: normalizeSheetIso(r.createdAt),
+            updatedAt: normalizeSheetIso(r.updatedAt),
+          }))
+        : [];
+      if (parsed.settings && !parsed.settings.dateFormat) {
+        parsed.settings.dateFormat = 'DD/MM/YYYY';
+      }
     }
     return parsed;
   } catch {
@@ -321,6 +357,50 @@ export function normalizeSheetIso(value: unknown): string {
 
 // ---------- Serialization Helpers ----------
 
+function parseCategorySplits(raw: unknown): CategorySplitItem[] | undefined {
+  if (!raw) return undefined;
+  const str = String(raw).trim();
+  if (!str) return undefined;
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+    const cleaned: CategorySplitItem[] = parsed
+      .filter((item) => item && typeof item === 'object' && item.category)
+      .map((item, idx) => ({
+        id: String(item.id || `cs_${idx}`),
+        category: String(item.category),
+        amount: parseFloat(String(item.amount ?? '0')) || 0,
+        description: item.description ? String(item.description) : undefined,
+      }))
+      .filter((item) => item.amount > 0);
+    return cleaned.length > 0 ? cleaned : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseAmountSplits(raw: unknown): AmountSplitParticipant[] | undefined {
+  if (!raw) return undefined;
+  const str = String(raw).trim();
+  if (!str) return undefined;
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+    const cleaned: AmountSplitParticipant[] = parsed
+      .filter((item) => item && typeof item === 'object' && item.name)
+      .map((item, idx) => ({
+        id: String(item.id || `ap_${idx}`),
+        name: String(item.name),
+        amount: parseFloat(String(item.amount ?? '0')) || 0,
+        isSelf: Boolean(item.isSelf),
+      }))
+      .filter((item) => item.amount > 0);
+    return cleaned.length > 0 ? cleaned : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function transactionToRow(tx: Transaction): (string | number)[] {
   return [
     tx.id,
@@ -337,6 +417,12 @@ function transactionToRow(tx: Transaction): (string | number)[] {
     tx.toAccount || '',
     tx.createdAt,
     tx.updatedAt,
+    tx.categorySplits && tx.categorySplits.length > 0
+      ? JSON.stringify(tx.categorySplits)
+      : '',
+    tx.amountSplits && tx.amountSplits.length > 0
+      ? JSON.stringify(tx.amountSplits)
+      : '',
   ];
 }
 
@@ -356,6 +442,9 @@ function rowToTransaction(row: unknown[]): Transaction | null {
         : 'Want'
       : '';
 
+  const categorySplits = parseCategorySplits(row[14]);
+  const amountSplits = parseAmountSplits(row[15]);
+
   return {
     id: String(row[0]),
     date: normalizeSheetDate(row[1]),
@@ -371,6 +460,51 @@ function rowToTransaction(row: unknown[]): Transaction | null {
     toAccount: String(row[11] || ''),
     createdAt: normalizeSheetIso(row[12]),
     updatedAt: normalizeSheetIso(row[13] ?? row[12]),
+    ...(categorySplits ? { categorySplits } : {}),
+    ...(amountSplits ? { amountSplits } : {}),
+  };
+}
+
+function receivableToRow(r: Receivable): (string | number)[] {
+  return [
+    r.id,
+    r.source,
+    r.transactionId || '',
+    r.transactionLabel || '',
+    r.participantId || '',
+    r.personName,
+    Number(r.amount) || 0,
+    r.date,
+    r.status,
+    r.note || '',
+    r.receivedAt || '',
+    r.createdAt,
+    r.updatedAt,
+  ];
+}
+
+function rowToReceivable(row: unknown[]): Receivable | null {
+  if (!row || !row[0]) return null;
+  const amount = parseFloat(String(row[6] ?? '0'));
+  if (Number.isNaN(amount)) return null;
+  const source: ReceivableSource =
+    String(row[1]) === 'Split' ? 'Split' : 'Manual';
+  const status: ReceivableStatus =
+    String(row[8]) === 'Received' ? 'Received' : 'Pending';
+  return {
+    id: String(row[0]),
+    source,
+    transactionId: String(row[2] || ''),
+    transactionLabel: String(row[3] || ''),
+    participantId: row[4] ? String(row[4]) : undefined,
+    personName: String(row[5] || 'Unknown'),
+    amount,
+    date: normalizeSheetDate(row[7]),
+    status,
+    note: String(row[9] || ''),
+    receivedAt: row[10] ? normalizeSheetIso(row[10]) : '',
+    createdAt: normalizeSheetIso(row[11]),
+    updatedAt: normalizeSheetIso(row[12] ?? row[11]),
   };
 }
 
@@ -473,6 +607,7 @@ function settingsToRows(settings: AppSettings, nowIso: string): string[][] {
     ['Currency', settings.currency, nowIso],
     ['Timezone', settings.timezone, nowIso],
     ['Date Format', settings.dateFormat, nowIso],
+    ['Date Format Version', '2', nowIso],
     ['Preferred Payment Method', settings.preferredPaymentMethod, nowIso],
     ['Payment Methods', JSON.stringify(settings.paymentMethods), nowIso],
     ['Category Preferences', JSON.stringify(settings.categoryIcons), nowIso],
@@ -484,6 +619,9 @@ function settingsToRows(settings: AppSettings, nowIso: string): string[][] {
     ['Monthly Budget', String(settings.monthlyBudget || 0), nowIso],
     ['Theme Preference', settings.theme, nowIso],
     ['Budget Alerts', JSON.stringify(settings.budgetAlerts), nowIso],
+    ['Payment QR File ID', settings.paymentQrFileId || '', nowIso],
+    ['Payment QR Mime Type', settings.paymentQrMimeType || '', nowIso],
+    ['Payment QR File Name', settings.paymentQrFileName || '', nowIso],
   ];
 }
 
@@ -543,10 +681,18 @@ function rowsToSettings(rows: string[][]): AppSettings {
   }
 
   const rawDateFmt = map['Date Format'];
-  const dateFormat =
-    rawDateFmt === 'MM/DD/YYYY' || rawDateFmt === 'YYYY-MM-DD'
-      ? rawDateFmt
-      : 'DD MMM YYYY';
+  const dateFmtVersion = map['Date Format Version'];
+  // Upgrade legacy v1 default ('DD MMM YYYY') cleanly to 'DD/MM/YYYY'; respect explicit v2 selections
+  let dateFormat: AppSettings['dateFormat'] = 'DD/MM/YYYY';
+  if (
+    rawDateFmt === 'DD/MM/YYYY' ||
+    rawDateFmt === 'MM/DD/YYYY' ||
+    rawDateFmt === 'YYYY-MM-DD'
+  ) {
+    dateFormat = rawDateFmt;
+  } else if (rawDateFmt === 'DD MMM YYYY' && dateFmtVersion === '2') {
+    dateFormat = 'DD MMM YYYY';
+  }
 
   return {
     currency: map['Currency'] || defaults.currency,
@@ -560,6 +706,9 @@ function rowsToSettings(rows: string[][]): AppSettings {
     monthlyBudget: parseFloat(map['Monthly Budget'] || '0') || 0,
     theme: map['Theme Preference'] === 'dark' ? 'dark' : 'light',
     budgetAlerts,
+    paymentQrFileId: map['Payment QR File ID'] || undefined,
+    paymentQrMimeType: map['Payment QR Mime Type'] || undefined,
+    paymentQrFileName: map['Payment QR File Name'] || undefined,
   };
 }
 
@@ -667,6 +816,7 @@ async function createNewWorkbook(
           { properties: { title: SHEET_NAMES.ACCOUNTS, gridProperties: { frozenRowCount: 1 } } },
           { properties: { title: SHEET_NAMES.SETTINGS, gridProperties: { frozenRowCount: 1 } } },
           { properties: { title: SHEET_NAMES.BUDGETS, gridProperties: { frozenRowCount: 1 } } },
+          { properties: { title: SHEET_NAMES.RECEIVABLES, gridProperties: { frozenRowCount: 1 } } },
         ],
       }),
     }
@@ -682,7 +832,7 @@ async function createNewWorkbook(
       {
         method: 'PATCH',
         body: JSON.stringify({
-          appProperties: { noBalanceApp: 'true', schemaVersion: '1' },
+          appProperties: { noBalanceApp: 'true', schemaVersion: '2' },
         }),
       }
     );
@@ -693,6 +843,7 @@ async function createNewWorkbook(
   const defaultCategories = createDefaultCategories(nowIso);
   const defaultAccounts = createDefaultAccounts();
   const defaultSettings = createDefaultSettings();
+  const settingRows = settingsToRows(defaultSettings, nowIso);
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -705,7 +856,7 @@ async function createNewWorkbook(
         valueInputOption: 'RAW',
         data: [
           {
-            range: `${SHEET_NAMES.TRANSACTIONS}!A1:N1`,
+            range: `${SHEET_NAMES.TRANSACTIONS}!A1:P1`,
             values: [HEADERS.TRANSACTIONS],
           },
           {
@@ -720,15 +871,16 @@ async function createNewWorkbook(
             values: [HEADERS.ACCOUNTS, ...defaultAccounts.map(accountToRow)],
           },
           {
-            range: `${SHEET_NAMES.SETTINGS}!A1:C${11}`,
-            values: [
-              HEADERS.SETTINGS,
-              ...settingsToRows(defaultSettings, nowIso),
-            ],
+            range: `${SHEET_NAMES.SETTINGS}!A1:C${settingRows.length + 1}`,
+            values: [HEADERS.SETTINGS, ...settingRows],
           },
           {
             range: `${SHEET_NAMES.BUDGETS}!A1:G1`,
             values: [HEADERS.BUDGETS],
+          },
+          {
+            range: `${SHEET_NAMES.RECEIVABLES}!A1:M1`,
+            values: [HEADERS.RECEIVABLES],
           },
         ],
       }),
@@ -768,6 +920,7 @@ async function ensureRequiredSheetsExist(
     SHEET_NAMES.ACCOUNTS,
     SHEET_NAMES.SETTINGS,
     SHEET_NAMES.BUDGETS,
+    SHEET_NAMES.RECEIVABLES,
   ];
   const missing = required.filter((name) => !existingTitles.has(name));
 
@@ -794,7 +947,7 @@ async function ensureRequiredSheetsExist(
     for (const title of missing) {
       if (title === SHEET_NAMES.TRANSACTIONS) {
         initRanges.push({
-          range: `${title}!A1:N1`,
+          range: `${title}!A1:P1`,
           values: [HEADERS.TRANSACTIONS],
         });
       } else if (title === SHEET_NAMES.CATEGORIES) {
@@ -811,14 +964,20 @@ async function ensureRequiredSheetsExist(
         });
       } else if (title === SHEET_NAMES.SETTINGS) {
         const sets = createDefaultSettings();
+        const rows = settingsToRows(sets, nowIso);
         initRanges.push({
-          range: `${title}!A1:C11`,
-          values: [HEADERS.SETTINGS, ...settingsToRows(sets, nowIso)],
+          range: `${title}!A1:C${rows.length + 1}`,
+          values: [HEADERS.SETTINGS, ...rows],
         });
       } else if (title === SHEET_NAMES.BUDGETS) {
         initRanges.push({
           range: `${title}!A1:G1`,
           values: [HEADERS.BUDGETS],
+        });
+      } else if (title === SHEET_NAMES.RECEIVABLES) {
+        initRanges.push({
+          range: `${title}!A1:M1`,
+          values: [HEADERS.RECEIVABLES],
         });
       }
     }
@@ -847,6 +1006,33 @@ async function ensureRequiredSheetsExist(
     );
   }
 
+  // Non-destructive schema upgrade for existing Transactions tabs: ensure O1:P1 headers exist
+  try {
+    const headerRes = await googleFetch<{ values?: string[][] }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(`${SHEET_NAMES.TRANSACTIONS}!O1:P1`)}`,
+      accessToken
+    );
+    const existingExtra = headerRes.values?.[0] || [];
+    if (existingExtra.length < 2 || !existingExtra[0] || !existingExtra[1]) {
+      await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values/${encodeURIComponent(`${SHEET_NAMES.TRANSACTIONS}!O1:P1`)}?valueInputOption=RAW`,
+        accessToken,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            values: [['Category Splits', 'Amount Splits']],
+          }),
+        }
+      );
+    }
+  } catch {
+    // Non-fatal if header upgrade cannot run right now
+  }
+
   return meta;
 }
 
@@ -869,11 +1055,12 @@ export async function loadWorkbookById(
   const meta = await ensureRequiredSheetsExist(spreadsheetId, accessToken);
 
   const ranges = [
-    `${SHEET_NAMES.TRANSACTIONS}!A2:N`,
+    `${SHEET_NAMES.TRANSACTIONS}!A2:P`,
     `${SHEET_NAMES.CATEGORIES}!A2:F`,
     `${SHEET_NAMES.ACCOUNTS}!A2:E`,
     `${SHEET_NAMES.SETTINGS}!A2:C`,
     `${SHEET_NAMES.BUDGETS}!A2:G`,
+    `${SHEET_NAMES.RECEIVABLES}!A2:M`,
   ];
 
   const query = ranges
@@ -894,6 +1081,7 @@ export async function loadWorkbookById(
   const accRows = batch.valueRanges?.[2]?.values || [];
   const setRows = batch.valueRanges?.[3]?.values || [];
   const budRows = batch.valueRanges?.[4]?.values || [];
+  const recRows = batch.valueRanges?.[5]?.values || [];
 
   const settings = rowsToSettings(setRows);
 
@@ -931,6 +1119,15 @@ export async function loadWorkbookById(
     .map(rowToBudget)
     .filter((b): b is Budget => b !== null);
 
+  const receivables = recRows
+    .map(rowToReceivable)
+    .filter((r): r is Receivable => r !== null)
+    .sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+
   const data: WorkbookData = {
     spreadsheetId,
     spreadsheetUrl:
@@ -941,6 +1138,7 @@ export async function loadWorkbookById(
     accounts,
     settings,
     budgets,
+    receivables,
     lastSyncedAt: new Date().toISOString(),
   };
 
@@ -957,7 +1155,7 @@ async function fetchTransactionRowsWithIndex(
   const res = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`${SHEET_NAMES.TRANSACTIONS}!A2:N`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`${SHEET_NAMES.TRANSACTIONS}!A2:P`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   );
 
@@ -996,7 +1194,7 @@ export async function appendTransactionToSheet(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
     )}/values/${encodeURIComponent(
-      `${SHEET_NAMES.TRANSACTIONS}!A:N`
+      `${SHEET_NAMES.TRANSACTIONS}!A:P`
     )}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     accessToken,
     {
@@ -1035,7 +1233,7 @@ export async function updateTransactionInSheet(
     throw new SyncConflictError(updatedTx, match.tx);
   }
 
-  const range = `${SHEET_NAMES.TRANSACTIONS}!A${match.rowNumber}:N${match.rowNumber}`;
+  const range = `${SHEET_NAMES.TRANSACTIONS}!A${match.rowNumber}:P${match.rowNumber}`;
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
@@ -1201,6 +1399,21 @@ export async function saveBudgetsToSheet(
     HEADERS.BUDGETS,
     budgets.map(budgetToRow),
     'G',
+    accessToken
+  );
+}
+
+export async function saveReceivablesToSheet(
+  spreadsheetId: string,
+  receivables: Receivable[],
+  accessToken: string
+): Promise<void> {
+  await overwriteSheetData(
+    spreadsheetId,
+    SHEET_NAMES.RECEIVABLES,
+    HEADERS.RECEIVABLES,
+    receivables.map(receivableToRow),
+    'M',
     accessToken
   );
 }

@@ -8,8 +8,12 @@ import {
   ArrowLeftRight,
   X,
   Plus,
+  Split,
+  Users,
+  Share2,
 } from 'lucide-react';
 import {
+  AmountSplitParticipant,
   AppSettings,
   Category,
   DateRangeFilter,
@@ -21,6 +25,7 @@ import {
   formatDisplayTime,
   formatGroupDateLabel,
   getPresetDateRange,
+  getTransactionCategoryBreakdown,
   isDateInRange,
 } from '../utils/format';
 import { CategoryIcon } from '../utils/icons';
@@ -35,6 +40,10 @@ interface HistoryViewProps {
   onEditTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onOpenAddTransaction: () => void;
+  onShareSplitTransaction: (payload: {
+    totalAmount: number;
+    participants: AmountSplitParticipant[];
+  }) => void;
 }
 
 const PAGE_SIZE = 35;
@@ -48,6 +57,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onEditTransaction,
   onDeleteTransaction,
   onOpenAddTransaction,
+  onShareSplitTransaction,
 }) => {
   const [search, setSearch] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -76,7 +86,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     const names = new Set<string>();
     for (const c of categories) names.add(c.name);
     for (const t of transactions) {
-      if (t.category && t.type !== 'Transfer') names.add(t.category);
+      if (t.type === 'Transfer') continue;
+      for (const alloc of getTransactionCategoryBreakdown(t)) {
+        if (alloc.category && alloc.category !== 'Split') {
+          names.add(alloc.category);
+        }
+      }
     }
     return Array.from(names).sort();
   }, [categories, transactions]);
@@ -107,8 +122,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return transactions.filter((tx) => {
       if (!isDateInRange(tx.date, dateRange)) return false;
       if (typeFilter !== 'ALL' && tx.type !== typeFilter) return false;
-      if (categoryFilter !== 'ALL' && tx.category !== categoryFilter)
-        return false;
+      if (categoryFilter !== 'ALL') {
+        const matchesCat =
+          tx.category === categoryFilter ||
+          Boolean(
+            tx.categorySplits?.some((s) => s.category === categoryFilter)
+          );
+        if (!matchesCat) return false;
+      }
       if (paymentFilter !== 'ALL' && tx.paymentMethod !== paymentFilter)
         return false;
       if (purchaseFilter !== 'ALL' && tx.purchaseType !== purchaseFilter)
@@ -119,6 +140,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         return false;
 
       if (q) {
+        const splitTexts = [
+          ...(tx.categorySplits || []).map(
+            (s) => `${s.category} ${s.description || ''}`
+          ),
+          ...(tx.amountSplits || []).map((p) => p.name),
+        ];
         const haystack = [
           tx.description,
           tx.category,
@@ -127,6 +154,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           tx.fromAccount,
           tx.toAccount,
           tx.purchaseType,
+          ...splitTexts,
         ]
           .join(' ')
           .toLowerCase();
@@ -475,6 +503,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       >
                         {tx.type === 'Transfer' ? (
                           <ArrowLeftRight className="w-4 h-4" />
+                        ) : tx.categorySplits && tx.categorySplits.length > 0 ? (
+                          <Split className="w-4 h-4 text-teal-600 dark:text-teal-400" />
                         ) : (
                           <CategoryIcon
                             name={categoryIconMap[tx.category]}
@@ -487,15 +517,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                           {tx.type === 'Transfer'
                             ? `${tx.fromAccount} → ${tx.toAccount}`
-                            : tx.description || tx.category}
+                            : tx.description ||
+                              (tx.categorySplits && tx.categorySplits.length > 0
+                                ? `Split (${tx.categorySplits.length} categories)`
+                                : tx.category)}
                         </p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400">
-                          {tx.description && tx.type !== 'Transfer' && (
-                            <>
-                              <span>{tx.category}</span>
-                              <span aria-hidden="true">·</span>
-                            </>
-                          )}
+                          {tx.description &&
+                            tx.type !== 'Transfer' &&
+                            !(tx.categorySplits && tx.categorySplits.length > 0) && (
+                              <>
+                                <span>{tx.category}</span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            )}
                           <span>{formatDisplayTime(tx.time)}</span>
                           {tx.type !== 'Transfer' && (
                             <>
@@ -526,6 +561,41 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             </>
                           )}
                         </div>
+
+                        {/* Category Split Breakdown Summary */}
+                        {tx.categorySplits && tx.categorySplits.length > 0 && (
+                          <p className="mt-1 text-[11px] text-teal-700 dark:text-teal-400 leading-relaxed">
+                            {tx.categorySplits
+                              .map(
+                                (s) =>
+                                  `${s.category} ${formatCurrency(
+                                    s.amount,
+                                    settings.currency
+                                  )}`
+                              )
+                              .join(' · ')}
+                          </p>
+                        )}
+
+                        {/* Group Payment Split Summary */}
+                        {tx.amountSplits && tx.amountSplits.length > 0 && (
+                          <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-indigo-600 dark:text-indigo-400">
+                            <Users className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              Split:{' '}
+                              {tx.amountSplits
+                                .map(
+                                  (p) =>
+                                    `${p.name} ${formatCurrency(
+                                      p.amount,
+                                      settings.currency
+                                    )}`
+                                )
+                                .join(', ')}
+                            </span>
+                          </p>
+                        )}
+
                         {tx.notes && (
                           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
                             {tx.notes}
@@ -552,8 +622,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         {formatCurrency(tx.amount, settings.currency)}
                       </span>
 
-                      {/* Desktop Explicit Edit & Delete */}
+                      {/* Desktop Explicit Share (if Split Amount), Edit & Delete */}
                       <div className="hidden sm:flex items-center gap-1 ml-1">
+                        {tx.amountSplits && tx.amountSplits.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onShareSplitTransaction({
+                                totalAmount: tx.amount,
+                                participants: tx.amountSplits!,
+                              })
+                            }
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                            aria-label="Share Group Payment"
+                            title="Share Group Payment"
+                          >
+                            <Share2 className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onEditTransaction(tx)}
@@ -636,6 +722,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {actionSheetTx.amountSplits && actionSheetTx.amountSplits.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetTx;
+                  setActionSheetTx(null);
+                  onShareSplitTransaction({
+                    totalAmount: target.amount,
+                    participants: target.amountSplits!,
+                  });
+                }}
+                className="w-full min-h-[48px] px-4 rounded-xl flex items-center gap-3 text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Share Group Payment</span>
+              </button>
+            )}
 
             <button
               type="button"

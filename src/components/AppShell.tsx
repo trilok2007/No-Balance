@@ -5,6 +5,7 @@ import {
   Clock,
   BarChart3,
   Settings,
+  HandCoins,
   Plus,
   RefreshCw,
   WifiOff,
@@ -16,7 +17,7 @@ import { formatRelativeSyncTime } from '../utils/format';
 import { BrandMark } from './BrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
 
-export type NavTab = 'home' | 'history' | 'analytics' | 'settings';
+export type NavTab = 'home' | 'history' | 'receivables' | 'analytics' | 'settings';
 
 interface AppShellProps {
   activeTab: NavTab;
@@ -27,6 +28,7 @@ interface AppShellProps {
   lastSyncedAt: string | null;
   isOnline: boolean;
   offlineDraftCount: number;
+  pendingReceivablesCount?: number;
   onManualSync: () => void;
   onSyncDrafts: () => void;
   onReconnect: () => void;
@@ -36,12 +38,19 @@ interface AppShellProps {
 const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
+  mobileLabel: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'home', label: 'Home', icon: LayoutDashboard },
-  { id: 'history', label: 'History', icon: Clock },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'home', label: 'Home', mobileLabel: 'Home', icon: LayoutDashboard },
+  { id: 'history', label: 'History', mobileLabel: 'History', icon: Clock },
+  {
+    id: 'receivables',
+    label: 'Money Received',
+    mobileLabel: 'Received',
+    icon: HandCoins,
+  },
+  { id: 'analytics', label: 'Analytics', mobileLabel: 'Analytics', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', mobileLabel: 'Settings', icon: Settings },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({
@@ -53,6 +62,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   lastSyncedAt,
   isOnline,
   offlineDraftCount,
+  pendingReceivablesCount = 0,
   onManualSync,
   onSyncDrafts,
   onReconnect,
@@ -102,7 +112,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                     active ? 'text-teal-700 dark:text-teal-400' : ''
                   }`}
                 />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left truncate">{item.label}</span>
+                {item.id === 'receivables' && pendingReceivablesCount > 0 && (
+                  <span className="font-mono text-[11px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                    {pendingReceivablesCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -261,7 +276,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#131924]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
         aria-label="Mobile navigation"
       >
-        <div className="grid grid-cols-4 h-[60px]">
+        <div className="grid grid-cols-5 h-[60px]">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -270,15 +285,22 @@ export const AppShell: React.FC<AppShellProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
                   active
                     ? 'text-teal-700 dark:text-teal-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-medium leading-none">
-                  {item.label}
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {item.id === 'receivables' && pendingReceivablesCount > 0 && (
+                    <span className="absolute -top-1 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-white text-[9px] font-bold font-mono flex items-center justify-center leading-none">
+                      {pendingReceivablesCount > 9 ? '9+' : pendingReceivablesCount}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-medium leading-none truncate max-w-full px-0.5">
+                  {item.mobileLabel}
                 </span>
               </button>
             );

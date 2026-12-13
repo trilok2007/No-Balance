@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ChevronRight,
   Wallet,
+  Split,
 } from 'lucide-react';
 import {
   Account,
@@ -21,6 +22,7 @@ import {
   formatCurrency,
   formatDisplayDate,
   formatDisplayTime,
+  getTransactionCategoryBreakdown,
   isDateInRange,
   toLocalDateString,
 } from '../utils/format';
@@ -100,8 +102,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           exp += tx.amount;
           if (tx.purchaseType === 'Need') need += tx.amount;
           else want += tx.amount;
-          const cat = tx.category || 'Uncategorized';
-          byCat[cat] = (byCat[cat] || 0) + tx.amount;
+          for (const alloc of getTransactionCategoryBreakdown(tx)) {
+            byCat[alloc.category] = (byCat[alloc.category] || 0) + alloc.amount;
+          }
         }
       }
 
@@ -587,6 +590,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     >
                       {tx.type === 'Transfer' ? (
                         <ArrowLeftRight className="w-4 h-4" />
+                      ) : tx.categorySplits && tx.categorySplits.length > 0 ? (
+                        <Split className="w-4 h-4 text-teal-600 dark:text-teal-400" />
                       ) : (
                         <CategoryIcon
                           name={categoryIconMap[tx.category]}
@@ -598,7 +603,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                         {tx.type === 'Transfer'
                           ? `${tx.fromAccount} → ${tx.toAccount}`
-                          : tx.description || tx.category}
+                          : tx.description ||
+                            (tx.categorySplits && tx.categorySplits.length > 0
+                              ? `Split (${tx.categorySplits.length} categories)`
+                              : tx.category)}
                       </p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400">
                         <span>{formatDisplayDate(tx.date, settings.dateFormat)}</span>

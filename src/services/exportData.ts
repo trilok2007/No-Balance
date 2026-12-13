@@ -38,6 +38,8 @@ export function exportTransactionsToCsv(data: WorkbookData): void {
       t.toAccount,
       t.createdAt,
       t.updatedAt,
+      t.categorySplits ? JSON.stringify(t.categorySplits) : '',
+      t.amountSplits ? JSON.stringify(t.amountSplits) : '',
     ]),
   ];
 
@@ -71,6 +73,8 @@ export async function exportWorkbookToExcel(data: WorkbookData): Promise<void> {
       t.toAccount,
       t.createdAt,
       t.updatedAt,
+      t.categorySplits ? JSON.stringify(t.categorySplits) : '',
+      t.amountSplits ? JSON.stringify(t.amountSplits) : '',
     ]),
   ]);
   XLSX.utils.book_append_sheet(wb, txSheet, 'Transactions');
@@ -113,6 +117,26 @@ export async function exportWorkbookToExcel(data: WorkbookData): Promise<void> {
     ]),
   ]);
   XLSX.utils.book_append_sheet(wb, budSheet, 'Budgets');
+
+  const recSheet = XLSX.utils.aoa_to_sheet([
+    HEADERS.RECEIVABLES,
+    ...(data.receivables || []).map((r) => [
+      r.id,
+      r.source,
+      r.transactionId,
+      r.transactionLabel,
+      r.participantId || '',
+      r.personName,
+      r.amount,
+      r.date,
+      r.status,
+      r.note,
+      r.receivedAt,
+      r.createdAt,
+      r.updatedAt,
+    ]),
+  ]);
+  XLSX.utils.book_append_sheet(wb, recSheet, 'Receivables');
 
   const stamp = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `No-Balance-Financial-Data-${stamp}.xlsx`);

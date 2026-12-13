@@ -1,7 +1,7 @@
 import React from 'react';
-import { Calendar } from 'lucide-react';
 import { DatePeriodPreset, DateRangeFilter } from '../types/finance';
 import { getPresetDateRange } from '../utils/format';
+import { DateInputDDMMYYYY } from './DateInputDDMMYYYY';
 
 interface DatePeriodBarProps {
   value: DateRangeFilter;
@@ -72,39 +72,42 @@ export const DatePeriodBar: React.FC<DatePeriodBarProps> = ({
 
       {value.preset === 'custom' && (
         <div className="flex flex-wrap items-center gap-2.5 p-3 rounded-xl bg-white dark:bg-[#131924] border border-slate-200 dark:border-slate-800">
-          <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
-          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
             <span>From</span>
-            <input
-              type="date"
+            <DateInputDDMMYYYY
+              compact
+              ariaLabel="Start date"
               value={value.startDate}
-              max={value.endDate || undefined}
-              onChange={(e) =>
+              onChange={(nextStart) =>
                 onChange({
                   preset: 'custom',
-                  startDate: e.target.value,
-                  endDate: value.endDate,
+                  startDate: nextStart,
+                  endDate:
+                    value.endDate && nextStart > value.endDate
+                      ? nextStart
+                      : value.endDate,
                 })
               }
-              className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
             />
-          </label>
-          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
             <span>To</span>
-            <input
-              type="date"
+            <DateInputDDMMYYYY
+              compact
+              ariaLabel="End date"
               value={value.endDate}
-              min={value.startDate || undefined}
-              onChange={(e) =>
+              onChange={(nextEnd) =>
                 onChange({
                   preset: 'custom',
-                  startDate: value.startDate,
-                  endDate: e.target.value,
+                  startDate:
+                    value.startDate && nextEnd < value.startDate
+                      ? nextEnd
+                      : value.startDate,
+                  endDate: nextEnd,
                 })
               }
-              className="min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
             />
-          </label>
+          </div>
         </div>
       )}
     </div>

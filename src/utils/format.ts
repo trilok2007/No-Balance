@@ -66,9 +66,13 @@ export function parseLocalDate(dateStr: string): Date {
   return new Date(y, m - 1, d, 0, 0, 0, 0);
 }
 
+export function roundCurrency(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 export function formatDisplayDate(
   dateStr: string,
-  format: DateFormatPreference = 'DD MMM YYYY'
+  format: DateFormatPreference = 'DD/MM/YYYY'
 ): string {
   if (!dateStr) return '';
   const date = parseLocalDate(dateStr);
@@ -83,14 +87,20 @@ export function formatDisplayDate(
     case 'YYYY-MM-DD':
       return `${yyyy}-${mm}-${dd}`;
     case 'DD MMM YYYY':
-    default:
       return `${dd} ${monthShort} ${yyyy}`;
+    case 'DD/MM/YYYY':
+    default:
+      return `${dd}/${mm}/${yyyy}`;
   }
+}
+
+export function formatDDMMYYYY(dateStr: string): string {
+  return formatDisplayDate(dateStr, 'DD/MM/YYYY');
 }
 
 export function formatGroupDateLabel(
   dateStr: string,
-  format: DateFormatPreference = 'DD MMM YYYY'
+  format: DateFormatPreference = 'DD/MM/YYYY'
 ): string {
   const today = toLocalDateString(new Date());
   const yestDate = new Date();
@@ -104,6 +114,38 @@ export function formatGroupDateLabel(
   const date = parseLocalDate(dateStr);
   const weekday = date.toLocaleDateString('en-US', { weekday: 'short' });
   return `${weekday}, ${formatDisplayDate(dateStr, format)}`;
+}
+
+export interface CategoryAllocation {
+  category: string;
+  amount: number;
+  description?: string;
+}
+
+/**
+ * Returns the exact category allocations for any transaction.
+ * If the transaction has categorySplits, each sub-item is returned with its exact amount
+ * (sum === tx.amount, zero double-counting). Otherwise returns the single parent category.
+ */
+export function getTransactionCategoryBreakdown(
+  tx: Transaction
+): CategoryAllocation[] {
+  if (tx.categorySplits && tx.categorySplits.length > 0) {
+    return tx.categorySplits
+      .filter((item) => item.category && Number(item.amount) > 0)
+      .map((item) => ({
+        category: item.category,
+        amount: roundCurrency(Number(item.amount) || 0),
+        description: item.description,
+      }));
+  }
+  return [
+    {
+      category: tx.category || 'Uncategorized',
+      amount: roundCurrency(Number(tx.amount) || 0),
+      description: tx.description,
+    },
+  ];
 }
 
 export function formatDisplayTime(timeStr: string): string {
