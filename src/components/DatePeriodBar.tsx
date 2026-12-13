@@ -25,6 +25,7 @@ const EXTENDED_PRESETS: Array<{ id: DatePeriodPreset; label: string }> = [
   { id: 'this_month', label: 'This Month' },
   { id: 'last_month', label: 'Last Month' },
   { id: 'this_year', label: 'This Year' },
+  { id: 'all_time', label: 'All Time' },
   { id: 'custom', label: 'Custom' },
 ];
 

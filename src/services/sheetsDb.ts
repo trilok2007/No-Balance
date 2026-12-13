@@ -153,7 +153,17 @@ export function loadCachedWorkbook(uid: string): WorkbookData | null {
   try {
     const raw = localStorage.getItem(cacheStorageKey(uid));
     if (!raw) return null;
-    return JSON.parse(raw) as WorkbookData;
+    const parsed = JSON.parse(raw) as WorkbookData;
+    if (parsed && Array.isArray(parsed.transactions)) {
+      parsed.transactions = parsed.transactions.map((tx) => ({
+        ...tx,
+        date: normalizeSheetDate(tx.date),
+        time: normalizeSheetTime(tx.time),
+        createdAt: normalizeSheetIso(tx.createdAt),
+        updatedAt: normalizeSheetIso(tx.updatedAt),
+      }));
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -187,6 +197,128 @@ export function saveOfflineDrafts(uid: string, drafts: Transaction[]): void {
   }
 }
 
+// ---------- Date/Time Normalization (handles both RAW strings & legacy Sheets serial numbers) ----------
+
+const SHEETS_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
+const MS_PER_DAY = 86_400_000;
+
+export function normalizeSheetDate(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '';
+
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 1000 && value < 200000) {
+      const serialDays = Math.floor(value);
+      const d = new Date(SHEETS_EPOCH_UTC_MS + serialDays * MS_PER_DAY);
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+  }
+
+  const str = String(value).trim();
+  if (!str) return '';
+
+  // Already YYYY-MM-DD (optionally with ISO time suffix)
+  const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  // YYYY/MM/DD
+  const slashIso = str.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (slashIso) {
+    return `${slashIso[1]}-${slashIso[2].padStart(2, '0')}-${slashIso[3].padStart(2, '0')}`;
+  }
+
+  // Numeric string representing Google Sheets serial date (e.g., "46368")
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const num = parseFloat(str);
+    if (num > 1000 && num < 200000) {
+      const serialDays = Math.floor(num);
+      const d = new Date(SHEETS_EPOCH_UTC_MS + serialDays * MS_PER_DAY);
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+  }
+
+  // Fallback parse for human-formatted dates edited directly in Sheets
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const day = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  return str;
+}
+
+export function normalizeSheetTime(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '00:00';
+
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const frac = ((value % 1) + 1) % 1;
+    const totalMinutes = Math.round(frac * 24 * 60) % (24 * 60);
+    const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+    const mm = String(totalMinutes % 60).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  const str = String(value).trim();
+  if (!str) return '00:00';
+
+  // 12-hour clock e.g. "2:30 PM" or "2:30:00 PM"
+  const ampmMatch = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let h = parseInt(ampmMatch[1], 10);
+    const m = ampmMatch[2];
+    const period = ampmMatch[3].toUpperCase();
+    if (period === 'PM' && h < 12) h += 12;
+    if (period === 'AM' && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${m}`;
+  }
+
+  // 24-hour clock e.g. "14:30" or "9:05:00"
+  const h24Match = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (h24Match) {
+    return `${h24Match[1].padStart(2, '0')}:${h24Match[2]}`;
+  }
+
+  // Numeric string representing fractional day serial time (e.g., "0.6041666667")
+  if (/^\d*(\.\d+)$/.test(str) || /^\d+\.\d+$/.test(str)) {
+    const num = parseFloat(str);
+    if (!Number.isNaN(num)) {
+      const frac = ((num % 1) + 1) % 1;
+      const totalMinutes = Math.round(frac * 24 * 60) % (24 * 60);
+      const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+      const mm = String(totalMinutes % 60).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+  }
+
+  return str;
+}
+
+export function normalizeSheetIso(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return new Date().toISOString();
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 1000) {
+    return new Date(SHEETS_EPOCH_UTC_MS + value * MS_PER_DAY).toISOString();
+  }
+  const str = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const num = parseFloat(str);
+    if (num > 1000 && num < 200000) {
+      return new Date(SHEETS_EPOCH_UTC_MS + num * MS_PER_DAY).toISOString();
+    }
+  }
+  return str || new Date().toISOString();
+}
+
 // ---------- Serialization Helpers ----------
 
 function transactionToRow(tx: Transaction): (string | number)[] {
@@ -208,15 +340,15 @@ function transactionToRow(tx: Transaction): (string | number)[] {
   ];
 }
 
-function rowToTransaction(row: string[]): Transaction | null {
+function rowToTransaction(row: unknown[]): Transaction | null {
   if (!row || !row[0]) return null;
-  const rawType = (row[3] || 'Expense') as TransactionType;
+  const rawType = String(row[3] || 'Expense') as TransactionType;
   const type: TransactionType =
     rawType === 'Income' || rawType === 'Transfer' ? rawType : 'Expense';
   const amount = parseFloat(String(row[4] ?? '0'));
   if (Number.isNaN(amount)) return null;
 
-  const rawPurchase = (row[8] || '') as PurchaseType;
+  const rawPurchase = String(row[8] || '') as PurchaseType;
   const purchaseType: PurchaseType =
     type === 'Expense'
       ? rawPurchase === 'Need'
@@ -226,8 +358,8 @@ function rowToTransaction(row: string[]): Transaction | null {
 
   return {
     id: String(row[0]),
-    date: String(row[1] || ''),
-    time: String(row[2] || '00:00'),
+    date: normalizeSheetDate(row[1]),
+    time: normalizeSheetTime(row[2]),
     type,
     amount,
     description: String(row[5] || ''),
@@ -237,8 +369,8 @@ function rowToTransaction(row: string[]): Transaction | null {
     notes: String(row[9] || ''),
     fromAccount: String(row[10] || ''),
     toAccount: String(row[11] || ''),
-    createdAt: String(row[12] || new Date().toISOString()),
-    updatedAt: String(row[13] || row[12] || new Date().toISOString()),
+    createdAt: normalizeSheetIso(row[12]),
+    updatedAt: normalizeSheetIso(row[13] ?? row[12]),
   };
 }
 
@@ -323,16 +455,16 @@ function budgetToRow(b: Budget): (string | number)[] {
   ];
 }
 
-function rowToBudget(row: string[]): Budget | null {
+function rowToBudget(row: unknown[]): Budget | null {
   if (!row || !row[0]) return null;
   return {
     id: String(row[0]),
     category: String(row[1] || ''),
     amount: parseFloat(String(row[2] ?? '0')) || 0,
     period: row[3] === 'Yearly' ? 'Yearly' : 'Monthly',
-    startDate: String(row[4] || ''),
-    endDate: String(row[5] || ''),
-    createdAt: String(row[6] || new Date().toISOString()),
+    startDate: normalizeSheetDate(row[4]),
+    endDate: normalizeSheetDate(row[5]),
+    createdAt: normalizeSheetIso(row[6]),
   };
 }
 
@@ -570,7 +702,7 @@ async function createNewWorkbook(
     {
       method: 'POST',
       body: JSON.stringify({
-        valueInputOption: 'USER_ENTERED',
+        valueInputOption: 'RAW',
         data: [
           {
             range: `${SHEET_NAMES.TRANSACTIONS}!A1:N1`,
@@ -700,7 +832,7 @@ async function ensureRequiredSheetsExist(
         {
           method: 'POST',
           body: JSON.stringify({
-            valueInputOption: 'USER_ENTERED',
+            valueInputOption: 'RAW',
             data: initRanges,
           }),
         }
@@ -865,7 +997,7 @@ export async function appendTransactionToSheet(
       spreadsheetId
     )}/values/${encodeURIComponent(
       `${SHEET_NAMES.TRANSACTIONS}!A:N`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    )}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     accessToken,
     {
       method: 'POST',
@@ -907,7 +1039,7 @@ export async function updateTransactionInSheet(
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
     accessToken,
     {
       method: 'PUT',
@@ -989,7 +1121,7 @@ async function overwriteSheetData(
       spreadsheetId
     )}/values/${encodeURIComponent(
       `${sheetName}!A1:${lastCol}${rows.length + 1}`
-    )}?valueInputOption=USER_ENTERED`,
+    )}?valueInputOption=RAW`,
     accessToken,
     {
       method: 'PUT',

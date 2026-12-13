@@ -164,6 +164,8 @@ export function getPresetDateRange(preset: DatePeriodPreset): DateRangeFilter {
       const start = new Date(now.getFullYear(), 0, 1);
       return { preset, startDate: toLocalDateString(start), endDate: todayStr };
     }
+    case 'all_time':
+      return { preset, startDate: '', endDate: '' };
     case 'custom':
     default: {
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -180,6 +182,7 @@ export function isDateInRange(
   dateStr: string,
   range: DateRangeFilter
 ): boolean {
+  if (range.preset === 'all_time') return true;
   if (!dateStr) return false;
   if (range.startDate && dateStr < range.startDate) return false;
   if (range.endDate && dateStr > range.endDate) return false;

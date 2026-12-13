@@ -13,6 +13,7 @@ export type DatePeriodPreset =
   | 'this_month'
   | 'last_month'
   | 'this_year'
+  | 'all_time'
   | 'custom';
 
 export interface DateRangeFilter {

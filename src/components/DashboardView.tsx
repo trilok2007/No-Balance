@@ -184,10 +184,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Overview
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {formatDisplayDate(dateRange.startDate, settings.dateFormat)}
-            {dateRange.startDate !== dateRange.endDate
-              ? ` – ${formatDisplayDate(dateRange.endDate, settings.dateFormat)}`
-              : ''}
+            {dateRange.preset === 'all_time'
+              ? 'All recorded transactions'
+              : `${formatDisplayDate(dateRange.startDate, settings.dateFormat)}${
+                  dateRange.startDate !== dateRange.endDate
+                    ? ` – ${formatDisplayDate(dateRange.endDate, settings.dateFormat)}`
+                    : ''
+                }`}
           </p>
         </div>
 

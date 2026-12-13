@@ -20,6 +20,7 @@ import {
   formatCurrency,
   formatDisplayTime,
   formatGroupDateLabel,
+  getPresetDateRange,
   isDateInRange,
 } from '../utils/format';
 import { CategoryIcon } from '../utils/icons';
@@ -397,17 +398,32 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             No matching transactions
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Try expanding the date range or clearing your filters.
+            {transactions.length > 0
+              ? `You have ${transactions.length} recorded transaction${
+                  transactions.length === 1 ? '' : 's'
+                } outside the active date range or filters.`
+              : 'Record your first expense, income, or transfer to see it here.'}
           </p>
-          {(activeFilterCount > 0 || search) && (
-            <button
-              type="button"
-              onClick={clearAllFilters}
-              className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Clear filters
-            </button>
-          )}
+          <div className="flex items-center justify-center gap-2">
+            {transactions.length > 0 && dateRange.preset !== 'all_time' && (
+              <button
+                type="button"
+                onClick={() => onDateRangeChange(getPresetDateRange('all_time'))}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-teal-600 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-teal-500"
+              >
+                Show All Time
+              </button>
+            )}
+            {(activeFilterCount > 0 || search) && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-5">

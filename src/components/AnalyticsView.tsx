@@ -130,12 +130,23 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     const dayEntries = Object.entries(byDay);
     const monthEntries = Object.entries(byMonth);
 
-    const start = parseLocalDate(dateRange.startDate);
-    const end = parseLocalDate(dateRange.endDate);
-    const daysInSpan = Math.max(
-      1,
-      Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1
-    );
+    let daysInSpan = 1;
+    if (dateRange.preset === 'all_time' && dayEntries.length > 0) {
+      const sortedDates = dayEntries.map(([d]) => d).sort();
+      const first = parseLocalDate(sortedDates[0]);
+      const last = parseLocalDate(sortedDates[sortedDates.length - 1]);
+      daysInSpan = Math.max(
+        1,
+        Math.round((last.getTime() - first.getTime()) / (1000 * 60 * 60 * 24)) + 1
+      );
+    } else if (dateRange.startDate && dateRange.endDate) {
+      const start = parseLocalDate(dateRange.startDate);
+      const end = parseLocalDate(dateRange.endDate);
+      daysInSpan = Math.max(
+        1,
+        Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1
+      );
+    }
     const avgDaily = totalExpense / daysInSpan;
     const avgMonthly =
       monthEntries.length > 0 ? totalExpense / monthEntries.length : 0;
@@ -403,14 +414,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     return Array.from(set).sort();
   }, [categories, transactions]);
 
-  const periodContextLabel = `${formatDisplayDate(
-    dateRange.startDate,
-    settings.dateFormat
-  )}${
-    dateRange.startDate !== dateRange.endDate
-      ? ` – ${formatDisplayDate(dateRange.endDate, settings.dateFormat)}`
-      : ''
-  }`;
+  const periodContextLabel =
+    dateRange.preset === 'all_time'
+      ? 'All recorded transactions'
+      : `${formatDisplayDate(dateRange.startDate, settings.dateFormat)}${
+          dateRange.startDate !== dateRange.endDate
+            ? ` – ${formatDisplayDate(dateRange.endDate, settings.dateFormat)}`
+            : ''
+        }`;
 
   return (
     <div className="space-y-6">
